@@ -170,7 +170,7 @@ class Subscription(Document):
 		"""
 		_current_invoice_start = None
 
-		if self.trial_period_end and getdate(self.trial_period_end) > getdate(self.start_date):
+		if self._has_trial_after_start() and getdate(date) <= getdate(self.trial_period_end):
 			_current_invoice_start = add_days(self.trial_period_end, 1)
 		elif date:
 			_current_invoice_start = date
@@ -180,6 +180,9 @@ class Subscription(Document):
 			_current_invoice_start = nowdate()
 
 		return _current_invoice_start
+
+	def _has_trial_after_start(self) -> bool:
+		return bool(self.trial_period_end) and getdate(self.trial_period_end) > getdate(self.start_date)
 
 	def get_current_invoice_end(self, date: DateTimeLikeObject | None = None) -> DateTimeLikeObject:
 		"""
@@ -197,8 +200,12 @@ class Subscription(Document):
 		else:
 			billing_cycle_info = self.get_billing_cycle_data()
 			if billing_cycle_info:
-				if getdate(self.start_date) < getdate(date):
-					_current_invoice_end = add_to_date(self.start_date, **billing_cycle_info)
+				# Billing after a trial is counted from the first paid day
+				anchor = (
+					add_days(self.trial_period_end, 1) if self._has_trial_after_start() else self.start_date
+				)
+				if getdate(anchor) < getdate(date):
+					_current_invoice_end = add_to_date(anchor, **billing_cycle_info)
 
 					# For cases where trial period is for an entire billing interval
 					if getdate(self.next_billing_period_end) < getdate(date):

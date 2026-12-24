@@ -1,6 +1,7 @@
 # Copyright (c) 2018, Frappe Technologies Pvt. Ltd. and Contributors
 # See license.txt
 
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import frappe
@@ -1159,6 +1160,62 @@ class TestSubscription(ERPNextTestSuite):
 
 		# Without a company the item fallback is skipped.
 		self.assertNotIn("cost_center", get_plan_dimensions("_Test Sub Plan No CC"))
+
+	def _invoice_rows(self, subscription):
+		return frappe.get_all(
+			"Sales Invoice",
+			filters={"subscription": subscription.name, "is_return": 0},
+			fields=["name", "from_date", "to_date", "grand_total"],
+			order_by="from_date asc",
+		)
+
+	def test_billing_continues_after_trial(self):
+		with frozen_date("2026-08-01"):
+			subscription = create_subscription(
+				start_date="2026-08-01",
+				trial_period_start="2026-08-01",
+				trial_period_end="2026-08-31",
+				generate_invoice_at="Prepaid (bill at period start)",
+				generate_new_invoices_past_due_date=1,
+				submit_invoice=1,
+			)
+		for date in ("2026-09-01", "2026-10-01", "2026-11-01"):
+			with frozen_date(date):
+				subscription.process(posting_date=date)
+
+		rows = self._invoice_rows(subscription)
+		self.assertEqual(
+			[(str(row.from_date), str(row.to_date)) for row in rows],
+			[("2026-09-01", "2026-09-30"), ("2026-10-01", "2026-10-31"), ("2026-11-01", "2026-11-30")],
+		)
+
+	def test_subscription_entered_after_trial_ended(self):
+		with frozen_date("2026-10-20"):
+			subscription = create_subscription(
+				start_date="2026-08-01",
+				trial_period_start="2026-08-01",
+				trial_period_end="2026-08-15",
+				generate_invoice_at="Prepaid (bill at period start)",
+				generate_new_invoices_past_due_date=1,
+				submit_invoice=1,
+			)
+
+		rows = self._invoice_rows(subscription)
+		self.assertEqual(
+			[(str(row.from_date), str(row.to_date)) for row in rows],
+			[("2026-08-16", "2026-09-15"), ("2026-09-16", "2026-10-15"), ("2026-10-16", "2026-11-15")],
+		)
+
+
+@contextmanager
+def frozen_date(date):
+	"""Freeze time without leaving the frozen date in the cached defaults of new documents."""
+	frappe.local.new_doc_templates = {}
+	try:
+		with freeze_time(f"{date} 10:00:00"):
+			yield
+	finally:
+		frappe.local.new_doc_templates = {}
 
 
 def make_full_credit_note(invoice_name):
